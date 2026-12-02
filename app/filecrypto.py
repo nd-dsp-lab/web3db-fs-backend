@@ -56,6 +56,52 @@ def _master_key() -> bytes:
     return _key
 
 
+DEK_LEN = 32
+
+
+def generate_dek() -> bytes:
+    """A fresh random data-encryption key (AES-256)."""
+    return secrets.token_bytes(DEK_LEN)
+
+
+def encrypt_with_dek(data: bytes, dek: bytes) -> bytes:
+    """AES-256-GCM encrypt bytes under a caller-supplied DEK.
+
+    Returns ``nonce || tag || ciphertext``. The nonce is random per call, so
+    identical plaintext does not produce identical output under the same DEK.
+    """
+    nonce = secrets.token_bytes(_NONCE_LEN)
+    ciphertext, tag = AES.new(dek, AES.MODE_GCM, nonce=nonce).encrypt_and_digest(data)
+    return nonce + tag + ciphertext
+
+
+def decrypt_with_dek(blob: bytes, dek: bytes) -> bytes:
+    """Reverse of :func:`encrypt_with_dek`; raises ValueError on tamper or wrong DEK."""
+    nonce = blob[:_NONCE_LEN]
+    tag = blob[_NONCE_LEN:_NONCE_LEN + _TAG_LEN]
+    ciphertext = blob[_NONCE_LEN + _TAG_LEN:]
+    return AES.new(dek, AES.MODE_GCM, nonce=nonce).decrypt_and_verify(ciphertext, tag)
+
+
+def wrap_dek(dek: bytes) -> bytes:
+    """Wrap a DEK under the master key (AES-256-GCM) so it can leave the node.
+
+    Returns ``nonce || tag || ciphertext``. The master key is used only here —
+    as a key-encrypting key — never on file bytes.
+    """
+    nonce = secrets.token_bytes(_NONCE_LEN)
+    ciphertext, tag = AES.new(_master_key(), AES.MODE_GCM, nonce=nonce).encrypt_and_digest(dek)
+    return nonce + tag + ciphertext
+
+
+def unwrap_dek(blob: bytes) -> bytes:
+    """Reverse of :func:`wrap_dek`; raises ValueError on tampering."""
+    nonce = blob[:_NONCE_LEN]
+    tag = blob[_NONCE_LEN:_NONCE_LEN + _TAG_LEN]
+    ciphertext = blob[_NONCE_LEN + _TAG_LEN:]
+    return AES.new(_master_key(), AES.MODE_GCM, nonce=nonce).decrypt_and_verify(ciphertext, tag)
+
+
 def encrypt(data: bytes) -> bytes:
     key = _master_key()
     nonce = hmac.new(key, b"w3fs-nonce" + hashlib.sha256(data).digest(), hashlib.sha256).digest()[:_NONCE_LEN]

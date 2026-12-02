@@ -97,3 +97,38 @@ def test_download_tampered_ciphertext_is_502(client, patch_contract, auth_token,
     r = client.get("/download/cidE/s.txt", headers={"x-auth-token": auth_token(owner)})
 
     assert r.status_code == 502
+
+
+# --- split-model DEK primitives (P0) ---
+
+def test_dek_roundtrip():
+    dek = filecrypto.generate_dek()
+    data = b"the quick brown fox" * 100
+    sealed = filecrypto.encrypt_with_dek(data, dek)
+    assert sealed != data
+    assert filecrypto.decrypt_with_dek(sealed, dek) == data
+
+
+def test_dek_wrong_key_fails():
+    dek = filecrypto.generate_dek()
+    sealed = filecrypto.encrypt_with_dek(b"payload", dek)
+    with pytest.raises(ValueError):
+        filecrypto.decrypt_with_dek(sealed, filecrypto.generate_dek())
+
+
+def test_dek_tampered_ciphertext_fails():
+    dek = filecrypto.generate_dek()
+    sealed = bytearray(filecrypto.encrypt_with_dek(b"payload", dek))
+    sealed[-1] ^= 0x01
+    with pytest.raises(ValueError):
+        filecrypto.decrypt_with_dek(bytes(sealed), dek)
+
+
+def test_dek_wrap_unwrap_roundtrip():
+    dek = filecrypto.generate_dek()
+    assert filecrypto.unwrap_dek(filecrypto.wrap_dek(dek)) == dek
+
+
+def test_dek_wrap_hides_dek():
+    dek = filecrypto.generate_dek()
+    assert dek not in filecrypto.wrap_dek(dek)
