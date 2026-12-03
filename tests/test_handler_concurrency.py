@@ -51,3 +51,50 @@ def test_blocking_handlers_are_synchronous():
             f"{fn.__name__} blocks on network I/O; as `async def` it freezes "
             "the whole server while it waits"
         )
+
+
+def test_slow_download_permission_check_does_not_freeze_other_requests(monkeypatch):
+    """A slow RPC authorization must not prevent an unrelated /docs response."""
+    import asyncio
+    import threading
+    import httpx
+    from fastapi.responses import JSONResponse
+    from routers import download
+
+    entered = threading.Event()
+    release = threading.Event()
+    docs_served = threading.Event()
+    observed = []
+
+    def slow_authorization(*args):
+        entered.set()
+        release.wait(5)
+        return JSONResponse(status_code=401, content={"error": "test denial"})
+
+    def watchdog():
+        try:
+            if entered.wait(3):
+                observed.append(docs_served.wait(1))
+        finally:
+            release.set()
+
+    monkeypatch.setattr(download, 'require_download_access', slow_authorization)
+    watcher = threading.Thread(target=watchdog, daemon=True)
+    watcher.start()
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
+            pending = asyncio.create_task(client.get('/download/testcid/test.txt'))
+            assert await asyncio.to_thread(entered.wait, 3)
+            healthy = await client.get('/docs')
+            assert healthy.status_code == 200
+            docs_served.set()
+            assert (await pending).status_code == 401
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        release.set()
+        watcher.join(timeout=3)
+    assert observed == [True], 'Blocking authorization froze the main request loop'

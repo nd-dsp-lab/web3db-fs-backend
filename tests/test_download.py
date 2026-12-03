@@ -167,3 +167,38 @@ def test_thumbnail_rejects_path_like_cid(client, patch_contract, auth_token):
 def test_thumbnail_without_token_is_401(client, patch_contract):
     patch_contract(owners={"cidA": OWNER})
     assert client.get("/thumbnail/cidA").status_code == 401
+
+
+def test_download_timeout_has_explicit_retryable_error(client, patch_contract, auth_token, fake_gateway, caplog):
+    import httpx
+    patch_contract(owners={"cidSlow": OWNER})
+    fake_gateway({"cidSlow": httpx.ReadTimeout("")})
+    r = client.get('/download/cidSlow/test.pdf', headers={'x-auth-token': auth_token(OWNER)})
+    assert r.status_code == 504
+    assert r.json()['code'] == 'ipfs_timeout'
+    assert 'IPFS retrieval timed out' in r.json()['error']
+    assert 'ReadTimeout' in caplog.text and 'cidSlow' in caplog.text
+
+
+def test_thumbnail_timeout_is_not_a_permanent_404(client, patch_contract, auth_token, fake_gateway, monkeypatch, tmp_path):
+    import httpx
+    from routers import download
+    patch_contract(owners={"cidSlow": OWNER})
+    fake_gateway({"cidSlow": httpx.ReadTimeout("")})
+    monkeypatch.setattr(download, 'THUMBS_DIR', str(tmp_path))
+    r = client.get('/thumbnail/cidSlow', headers={'x-auth-token': auth_token(OWNER)})
+    assert r.status_code == 504
+    assert r.json()['code'] == 'ipfs_timeout'
+    assert not (tmp_path/'cidSlow.jpg').exists()
+
+
+def test_download_authentication_failure_is_distinct_from_network_failure(client, patch_contract, auth_token, fake_gateway):
+    import filecrypto
+    patch_contract(owners={"cidBad": OWNER})
+    data = bytearray(filecrypto.encrypt(b'private test bytes'))
+    data[-1] ^= 1
+    fake_gateway({"cidBad": bytes(data)})
+    r = client.get('/download/cidBad/test.txt', headers={'x-auth-token': auth_token(OWNER)})
+    assert r.status_code == 502
+    assert r.json()['code'] == 'decryption_failed'
+    assert b'private test bytes' not in r.content
