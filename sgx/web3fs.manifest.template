@@ -22,6 +22,8 @@ loader.log_level = "{{ log_level }}"
 # a chdir.
 {% if provision == "1" %}
 loader.argv = ["python3", "/web3fs/sgx/provision.py"]
+{% elif import_key == "1" %}
+loader.argv = ["python3", "/web3fs/sgx/import-key.py"]
 {% elif csr == "1" %}
 # Generate a TLS keypair inside the enclave and emit its CSR — the private
 # key is written to the sealed mount and never exists anywhere else.
@@ -121,6 +123,7 @@ sgx.trusted_files = [
   "file:{{ backend_root }}/app/",
   "file:{{ backend_root }}/sgx/provision.py",
   "file:{{ backend_root }}/sgx/export-key.py",
+  "file:{{ backend_root }}/sgx/import-key.py",
   "file:{{ backend_root }}/sgx/csr.py",
   "file:{{ backend_root }}/sgx/promote.py",
 ]

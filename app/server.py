@@ -1,6 +1,8 @@
 import logging
 import os
 import time
+from contextlib import asynccontextmanager
+import anyio.to_thread
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -17,7 +19,14 @@ from routers.files import router as files_router
 from routers.wallet import router as wallet_router
 
 # This will be a simple fastAPI server that acts as an sgx node
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app):
+    workers = os.getenv("WEB3FS_WORKER_THREADS")
+    if workers:
+        anyio.to_thread.current_default_thread_limiter().total_tokens = int(workers)
+    yield
+
+app = FastAPI(lifespan=lifespan)
 configure_app(app)  # CORS + other startup steps
 
 access_logger = logging.getLogger("web3fs.access")

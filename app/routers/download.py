@@ -3,21 +3,37 @@ cached JPEG thumbnails. All token-authenticated via the security helpers."""
 import io
 import os
 import logging
+import threading
 from typing import Optional
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, BackgroundTasks
 from fastapi.responses import Response, FileResponse, JSONResponse
 from web3 import Web3
 
 import filecrypto
+from ipfs import pin as pin_retrieved_cid
 from configure import IPFS_GATEWAY_URL, contract
 from security import verify_auth_token, can_download, require_download_access
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _pin_retrieved(cid: str):
+    """Best-effort local retention after an authorized successful response.
+
+    Pin the original CID (encrypted bytes for sealed files), never plaintext
+    or generated thumbnails. Failure must not undo an already served file.
+    """
+    try:
+        pin_retrieved_cid(cid)
+        logger.info("Retained retrieved IPFS content cid=%s", cid)
+    except Exception as exc:
+        logger.warning("Could not pin retrieved IPFS content cid=%s exception=%s; retry on a later read",
+                       cid, type(exc).__name__)
 
 
 def _content_disposition(filename: str) -> str:
@@ -28,9 +44,10 @@ def _content_disposition(filename: str) -> str:
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
 
 
-# endpoint for downloading a file from ipfs -> updated
+# These handlers use blocking Web3, crypto and rendering calls. Normal def
+# makes FastAPI run them in workers instead of stalling the async event loop.
 @router.get("/download/{cid}/{filename}")
-async def download_file_with_name(cid: str, filename: str, x_auth_token: Optional[str] = Header(None)):
+def download_file_with_name(cid: str, filename: str, background_tasks: BackgroundTasks, x_auth_token: Optional[str] = Header(None)):
     denied = require_download_access(cid, x_auth_token)
     if denied:
         return denied
@@ -38,10 +55,8 @@ async def download_file_with_name(cid: str, filename: str, x_auth_token: Optiona
     try:
         # follow_redirects: kubo's gateway 301-redirects /ipfs/{cid} to the
         # subdomain gateway ({cid}.ipfs.localhost)
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            # Get file from IPFS using GET (updated from POST)
-            # response = await client.get(f"{IPFS_API_URL}/cat", params={"arg": cid})
-            response = await client.get(f"{IPFS_GATEWAY_URL}/{cid}")
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            response = client.get(f"{IPFS_GATEWAY_URL}/{cid}")
         if response.status_code != 200:
             raise Exception(f"Failed to fetch file from IPFS: {response.status_code}")
 
@@ -49,6 +64,8 @@ async def download_file_with_name(cid: str, filename: str, x_auth_token: Optiona
         # plaintext files pass through. A tampered ciphertext raises and
         # lands in the 502 below rather than serving garbage.
         content = filecrypto.maybe_decrypt(response.content)
+
+        background_tasks.add_task(_pin_retrieved, cid)
 
         # Return the full bytes with an explicit Content-Length (not a chunked
         # StreamingResponse): the reverse proxy speaks HTTP/1.0, where chunked
@@ -59,16 +76,30 @@ async def download_file_with_name(cid: str, filename: str, x_auth_token: Optiona
             headers={"Content-Disposition": _content_disposition(filename)}
         )
 
+    except httpx.TimeoutException as e:
+        logger.warning("IPFS download timeout cid=%s exception=%s", cid, type(e).__name__)
+        return JSONResponse(status_code=504, content={
+            "error": "IPFS retrieval timed out before the file could be downloaded. Try again shortly.",
+            "code": "ipfs_timeout"})
+    except httpx.RequestError as e:
+        logger.warning("IPFS download connection failed cid=%s exception=%s", cid, type(e).__name__)
+        return JSONResponse(status_code=502, content={
+            "error": "Could not connect to the IPFS gateway.", "code": "ipfs_connection_failed"})
+    except ValueError as e:
+        logger.warning("Downloaded file failed decryption cid=%s exception=%s", cid, type(e).__name__)
+        return JSONResponse(status_code=502, content={
+            "error": "File authentication failed: the active file key does not match, or the ciphertext is damaged.",
+            "code": "decryption_failed"})
     except Exception as e:
-        logger.error("Download failed: %s", e)
-        return JSONResponse(status_code=502, content={"error": f"Failed to download file: {str(e)}"})
+        logger.exception("Download failed cid=%s exception=%s", cid, type(e).__name__)
+        return JSONResponse(status_code=502, content={"error": f"Failed to download file: {str(e) or type(e).__name__}"})
 
 
 # Download a whole folder as a zip. Token-authenticated; includes files under
 # that path the token's address owns or has the DOWNLOAD permission on (so
 # folders shared to the user are downloadable from the Shared view too).
 @router.get("/download-folder")
-async def download_folder_zip(path: str, x_auth_token: Optional[str] = Header(None)):
+def download_folder_zip(path: str, background_tasks: BackgroundTasks, x_auth_token: Optional[str] = Header(None)):
     import zipfile
 
     address = verify_auth_token(x_auth_token or "")
@@ -97,13 +128,14 @@ async def download_folder_zip(path: str, x_auth_token: Optional[str] = Header(No
     folder_name = prefix.rsplit("/", 1)[-1]
     logger.info("Serving folder %s (%d files) to %s", prefix, len(entries), address)
     buf = io.BytesIO()
-    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+    with httpx.Client(timeout=60.0, follow_redirects=True) as client:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for cid, rel in entries:
-                response = await client.get(f"{IPFS_GATEWAY_URL}/{cid}")
+                response = client.get(f"{IPFS_GATEWAY_URL}/{cid}")
                 if response.status_code == 200:
                     try:
                         zf.writestr(f"{folder_name}/{rel}", filecrypto.maybe_decrypt(response.content))
+                        background_tasks.add_task(_pin_retrieved, cid)
                     except ValueError:
                         # One tampered file shouldn't sink the whole zip
                         logger.warning("download-folder: skipping %s (%s), ciphertext failed verification", cid, rel)
@@ -123,6 +155,8 @@ async def download_folder_zip(path: str, x_auth_token: Optional[str] = Header(No
 # keeps its file-type icon.
 THUMBS_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "thumbs")
 THUMB_SIZE = (320, 320)
+# Serialize rendering: PyMuPDF must not be used concurrently from workers.
+_thumbnail_render_lock = threading.Lock()
 
 
 def render_text_thumbnail(content: bytes):
@@ -147,7 +181,7 @@ def render_text_thumbnail(content: bytes):
 
 
 @router.get("/thumbnail/{cid}")
-async def get_thumbnail(cid: str, x_auth_token: Optional[str] = Header(None)):
+def get_thumbnail(cid: str, background_tasks: BackgroundTasks, x_auth_token: Optional[str] = Header(None)):
     from PIL import Image
 
     # CIDs are base32/base58 alphanumeric — reject anything path-like
@@ -163,33 +197,50 @@ async def get_thumbnail(cid: str, x_auth_token: Optional[str] = Header(None)):
 
     if not os.path.exists(thumb_path):
         try:
-            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-                response = await client.get(f"{IPFS_GATEWAY_URL}/{cid}")
+            with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+                response = client.get(f"{IPFS_GATEWAY_URL}/{cid}")
             if response.status_code != 200:
-                return JSONResponse(status_code=404, content={"error": "File not found on IPFS"})
+                return JSONResponse(status_code=502, content={"error": "IPFS gateway could not retrieve the thumbnail source", "code": "ipfs_retrieval_failed"})
 
             # Decrypt before sniffing the type — sealed bytes all look alike.
-            # A verification failure raises into the except below -> 404.
-            content = filecrypto.maybe_decrypt(response.content)
-            if content[:5] == b"%PDF-":
-                # First page of a PDF, rendered via PyMuPDF
-                import fitz
-                doc = fitz.open(stream=content, filetype="pdf")
-                pix = doc[0].get_pixmap(matrix=fitz.Matrix(0.5, 0.5))
-                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                doc.close()
-            else:
-                try:
-                    img = Image.open(io.BytesIO(content))
-                    img = img.convert("RGB")  # flatten alpha/palette for JPEG
-                except Exception:
-                    img = render_text_thumbnail(content)  # raises if binary
-            img.thumbnail(THUMB_SIZE)
-            img.save(thumb_path, "JPEG", quality=70)
+            # Authentication failure is distinct from an unsupported image format.
+            try:
+                content = filecrypto.maybe_decrypt(response.content)
+            except ValueError:
+                logger.warning("Thumbnail source failed authentication cid=%s", cid)
+                return JSONResponse(status_code=502, content={
+                    "error": "Thumbnail source does not authenticate with the active file key.",
+                    "code": "decryption_failed"})
+            with _thumbnail_render_lock:
+                if content[:5] == b"%PDF-":
+                    # First page of a PDF, rendered via PyMuPDF
+                    import fitz
+                    doc = fitz.open(stream=content, filetype="pdf")
+                    pix = doc[0].get_pixmap(matrix=fitz.Matrix(0.5, 0.5))
+                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    doc.close()
+                else:
+                    try:
+                        img = Image.open(io.BytesIO(content))
+                        img = img.convert("RGB")  # flatten alpha/palette for JPEG
+                    except Exception:
+                        img = render_text_thumbnail(content)  # raises if binary
+                img.thumbnail(THUMB_SIZE)
+                img.save(thumb_path, "JPEG", quality=70)
+        except httpx.TimeoutException as e:
+            logger.warning("IPFS thumbnail timeout cid=%s exception=%s", cid, type(e).__name__)
+            return JSONResponse(status_code=504, content={
+                "error": "IPFS retrieval timed out for the thumbnail.", "code": "ipfs_timeout"})
+        except httpx.RequestError as e:
+            logger.warning("IPFS thumbnail connection failed cid=%s exception=%s", cid, type(e).__name__)
+            return JSONResponse(status_code=502, content={
+                "error": "Could not connect to the IPFS gateway.", "code": "ipfs_connection_failed"})
         except Exception as e:
-            logger.warning("Thumbnail generation failed for %s: %s", cid, e)
+            logger.warning("Thumbnail generation failed cid=%s exception=%s: %s", cid, type(e).__name__, e)
             return JSONResponse(status_code=404, content={"error": "Not a previewable image"})
 
+    # Cached thumbnails also retain their original source, after access checks.
+    background_tasks.add_task(_pin_retrieved, cid)
     return FileResponse(
         thumb_path,
         media_type="image/jpeg",

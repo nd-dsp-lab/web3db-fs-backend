@@ -66,6 +66,7 @@ jobs:
         env:
           IPFS_API_URL: http://127.0.0.1:5555/api/v0
           IPFS_GATEWAY_URL: http://127.0.0.1:8085/ipfs
+          WEB3FS_TEST_SCRATCH_IPFS: "1"
         run: pytest -q -m e2e
 
       - name: Node logs on failure

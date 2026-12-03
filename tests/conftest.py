@@ -269,31 +269,37 @@ def fake_ipfs(monkeypatch):
 
 @pytest.fixture
 def fake_gateway(monkeypatch):
-    """Swap httpx.AsyncClient in the download router for a scripted gateway.
+    """Swap httpx.Client in the download router for a scripted gateway.
 
     Call the returned installer with {cid: bytes} plus an optional status for
     misses; it records which CIDs were fetched.
     """
     import routers.download as download
+    from unittest.mock import Mock
+
+    # Fake gateway tests must never send retention pins to a real IPFS node.
+    monkeypatch.setattr(download, "pin_retrieved_cid", Mock())
 
     def _install(content_by_cid, miss_status=404):
         fetched = []
 
         class FakeClient:
-            async def __aenter__(self):
+            def __enter__(self):
                 return self
 
-            async def __aexit__(self, *exc):
+            def __exit__(self, *exc):
                 return False
 
-            async def get(self, url):
+            def get(self, url):
                 cid = url.rstrip("/").split("/")[-1]
                 fetched.append(cid)
                 if cid in content_by_cid:
+                    if isinstance(content_by_cid[cid], Exception):
+                        raise content_by_cid[cid]
                     return SimpleNamespace(status_code=200, content=content_by_cid[cid])
                 return SimpleNamespace(status_code=miss_status, content=b"")
 
-        monkeypatch.setattr(download.httpx, "AsyncClient", lambda **kw: FakeClient())
+        monkeypatch.setattr(download.httpx, "Client", lambda **kw: FakeClient())
         return fetched
 
     return _install
