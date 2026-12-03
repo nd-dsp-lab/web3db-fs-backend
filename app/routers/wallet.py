@@ -17,7 +17,7 @@ router = APIRouter()
 
 FUND_AMOUNT_ETH = 0.25
 FUND_BALANCE_THRESHOLD_ETH = 0.005
-FUNDED_ADDRESSES_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "funded_addresses.json")
+FUNDED_ADDRESSES_FILE = os.getenv("FUNDED_ADDRESSES_FILE") or os.path.join(os.path.dirname(__file__), "..", "..", "funded_addresses.json")
 
 
 def _load_funded_addresses() -> set:
@@ -41,6 +41,10 @@ def fund_wallet(request: FundWalletRequest):
         address = Web3.to_checksum_address(request.address)
     except Exception:
         return JSONResponse(status_code=400, content={"error": "Invalid address"})
+
+    # This Besu chain uses zero-priced gas; no faucet key/balance is needed.
+    if w3.eth.gas_price == 0:
+        return {"funded": False, "reason": "Zero-gas chain; funding is not required"}
 
     if address in _load_funded_addresses():
         return {"funded": False, "reason": "Address already funded"}

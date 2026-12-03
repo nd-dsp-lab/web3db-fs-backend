@@ -14,3 +14,8 @@ docker compose -f ipfs/docker-compose.yml up -d
 ```
 
 Logs: `logs/web3fs.log`
+
+## Aaron’s work
+
+[AARON_CHANGES.md](AARON_CHANGES.md) separates app changes, deployment support
+and uncommitted 03 settings. [AGENT_SETUP.md](AGENT_SETUP.md) covers setup/startup.

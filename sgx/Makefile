@@ -25,6 +25,7 @@ TLS ?= 0
 EXPORT ?= 0
 CSR ?= 0
 PROMOTE ?= 0
+IMPORT_KEY ?= 0
 
 .PHONY: all direct clean
 all: web3fs.manifest.sgx provision.manifest.sgx
@@ -35,13 +36,15 @@ direct: web3fs.manifest
 # encrypted mount:  cat .env | gramine-sgx provision
 web3fs.manifest: PROVISION = 0
 provision.manifest: PROVISION = 1
+import-key.manifest: PROVISION = 0
+import-key.manifest: IMPORT_KEY = 1
 export.manifest: PROVISION = 0
 export.manifest: EXPORT = 1
 csr.manifest: PROVISION = 0
 csr.manifest: CSR = 1
 promote.manifest: PROVISION = 0
 promote.manifest: PROMOTE = 1
-web3fs.manifest provision.manifest export.manifest csr.manifest promote.manifest: web3fs.manifest.template
+web3fs.manifest provision.manifest export.manifest csr.manifest promote.manifest import-key.manifest: web3fs.manifest.template
 	gramine-manifest \
 		-Dlog_level=$(LOG_LEVEL) \
 		-Darch_libdir=$(ARCH_LIBDIR) \
@@ -55,6 +58,7 @@ web3fs.manifest provision.manifest export.manifest csr.manifest promote.manifest
 		-Dexport=$(EXPORT) \
 		-Dcsr=$(CSR) \
 		-Dpromote=$(PROMOTE) \
+		-Dimport_key=$(IMPORT_KEY) \
 		$< $@
 
 # Also emits the .sig (SIGSTRUCT) — its MRENCLAVE is the measurement that
@@ -65,4 +69,4 @@ web3fs.manifest provision.manifest export.manifest csr.manifest promote.manifest
 	gramine-sgx-sign --manifest $< --output $@
 
 clean:
-	rm -f web3fs.manifest provision.manifest export.manifest *.manifest.sgx *.sig *.mrenclave
+	rm -f web3fs.manifest provision.manifest export.manifest import-key.manifest *.manifest.sgx *.sig *.mrenclave
