@@ -37,4 +37,4 @@ The IPFS Docker Compose was not changed or standardized.
 ## Other repositories
 
 - Frontend `fix/transient-thumbnail-retry`: retry temporary thumbnail failures on a later mount. No port/proxy change.
-- `web3fs.node`: optional server-local importer, separate from these two backend commits. Its push requires repository Write access.
+- `web3fs.node`: optional server-local importer, separate from these two backend commits. Its `feature/server-import` branch is now pushed.

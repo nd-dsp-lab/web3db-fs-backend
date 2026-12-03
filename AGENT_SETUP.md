@@ -134,7 +134,7 @@ the observed libexpat startup failure. Do not regenerate keys to repair it.
 ## Optional server importer
 
 Separate repository: https://github.com/nd-dsp-lab/web3fs.node.
-Its `feature/server-import` branch is local-only until Write access permits push.
+Its `feature/server-import` review branch is pushed and available on GitHub.
 The current installation is `/home/awang27/web3db-fs-besu/server-import`.
 Follow its README for approved roots, wallet allowlist and dependencies. Start:
 
