@@ -5,26 +5,78 @@ Read [AARON_CHANGES.md](AARON_CHANGES.md) first. Backend branch:
 deployment support. It does **not** contain the local 03 SGX settings.
 Do not replace a working installation just to test this branch.
 
-## New or isolated host
+## Prompt for an agent on a new SGX system
 
-1. Clone backend and frontend into a separate directory. Frontend review branch:
-   `fix/transient-thumbnail-retry`. Create fresh Python/Node environments.
-2. Configure persistent IPFS storage and bootstrap/provider peers, then start the
-   node. Keep the administrative API local. Match backend API/gateway URLs.
-   The container configuration has not been standardized by this work.
-3. Confirm SGX hardware/device access and compatible Gramine/Python libraries.
-   Inspect `sgx/Makefile` and the manifest for the target host. The committed
-   defaults come from upstream; they are not guaranteed to work on every host.
-4. Provision local Besu RPC, FileStorage contract and login settings using the
-   existing provisioning flow. Verify chain ID 20260928. Select/preserve an
-   enclave signer. Never copy another host’s sealed files or virtualenv.
-5. If existing encrypted files must be readable, stop the backend, build and run
-   the optional key importer below. Skip this step for ordinary restarts.
-6. Build SGX manifests on the target host and start `gramine-sgx web3fs` from
-   `sgx/`. Configure/start frontend on 3000 with backend 8091. Forward both
-   browser ports and check the exact origin is allowed by CORS.
-7. Verify login, approved upload/receipt, download and contents. Test pins on a
-   disposable IPFS node; do not run GC against working data.
+Give the next agent this prompt:
+
+> Set up Web3FS on this SGX host using backend branch `review/app-and-deployment`
+> and frontend branch `fix/transient-thumbnail-retry`. Preserve existing services,
+> keys and data; use a separate directory and unused ports if needed. Keep manual
+> startup and record commands/results without secrets. Do the following:
+>
+> 1. **Check dependencies.** Inspect the OS/architecture, SGX hardware and device
+>    access, Gramine tools, Python version, compiler/build tools and required shared
+>    libraries (including libexpat). Install compatible missing dependencies.
+>    Create a fresh virtualenv from backend `requirements.txt`; use Node 20 and
+>    `npm ci` for the frontend. Do not copy 03’s virtualenv or signed manifests.
+>
+> 2. **Adapt `sgx/Makefile`.** Check `VENV`, `ENTRYPOINT`, architecture library
+>    directory, Gramine tool invocation and the selected enclave signing key.
+>    The committed defaults differ from 03’s local adjustments. Preserve an
+>    existing signer; do not generate a replacement to repair a startup error.
+>
+> 3. **Adapt `sgx/web3fs.manifest.template`.** Match Python site-packages and
+>    trusted shared-library paths to this host. Check sealed secret/cache mounts,
+>    writable funding state and logging. Choose supported EDMM, enclave size,
+>    thread slots and worker limits for the hardware. 03 used 512 MB, 16 slots,
+>    8 workers and `MALLOC_ARENA_MAX=1`, with EDMM/remote attestation disabled;
+>    these are reference values, not universal defaults. Make TLS/attestation
+>    choices explicit. Rebuild and sign locally after changes or library updates.
+>
+> 4. **Set up IPFS.** Install a compatible Kubo (03 was tested with 0.19.1), or
+>    review the repository container setup before using it. Create persistent
+>    node storage and a fresh identity only if none exists. Configure API,
+>    gateway and swarm ports; keep the administrative API local. Obtain the
+>    provider’s reachable swarm multiaddress and peer ID from the operator or
+>    its node; configure persistent peering and check retrieval of known content.
+>    Do not guess 06’s address or copy another node’s private identity. Peering
+>    connects nodes; it does not automatically replicate every file. Match
+>    `IPFS_API_URL` and `IPFS_GATEWAY_URL` in the backend configuration. On 03,
+>    native Kubo uses API 35001, gateway 38082 and swarm TCP 34001. Git does not
+>    include that node’s saved identity/peering/data; Docker setup is unchanged.
+>
+> 5. **Connect Besu.** In principle this host can run a local Besu node connected
+>    to the existing network, given compatible resources, network access, the
+>    operator-provided genesis and peers, and appropriate configuration. Follow
+>    the existing `besu/` files and `runbook.md` with the operator; do not create
+>    a separate chain or change validators just to connect the app. A local
+>    synchronized RPC node need not become a validator. That local-node setup
+>    has not been established by our 03 deployment. Currently 03 instead uses:
+>
+>    `ssh -N -L 127.0.0.1:18545:127.0.0.1:8545 awang27@tjws-06.cse.nd.edu`
+>
+>    Keep that SSH session open. Set `RPC_URL=http://127.0.0.1:18545` on the
+>    application host. SSH forwards that local port to 06’s own loopback 8545;
+>    it does not run Besu locally. For an actual local node, use its RPC URL.
+>    Verify `eth_chainId` returns `0x1352840` (20260928), then obtain/confirm
+>    `CONTRACT_ADDRESS` for the intended deployed FileStorage contract. A working
+>    chain ID response alone does not confirm the contract. Do not redeploy it.
+>
+> 6. **Provision and start SGX.** Configure RPC/contract, IPFS URLs and required
+>    login settings in the sealed environment using `sgx/provision.py`’s tar-input
+>    provisioning flow. All provisioning/import/server enclaves must use the
+>    selected signer. Import the matching file master key only when existing
+>    encrypted content must remain readable; see commands below. Do not copy
+>    sealed secrets between hosts. From `sgx/`, build with `make -B` and start
+>    `gramine-sgx web3fs`. Check `/docs` responds. Never substitute a non-SGX
+>    launch against the sealed state to make a failed SGX setup pass.
+>
+> 7. **Start the frontend.** Configure Privy/login, Besu chain 20260928 and a
+>    backend API URL reachable from the browser. Start on 3000 with backend 8091
+>    unless those ports conflict. Forward both ports when using a remote host;
+>    verify CORS allows the exact browser origin. Test login, wallet-approved
+>    upload and receipt, download/decryption and contents. Use disposable data
+>    for pin checks. Report host-specific edits and the manual startup commands.
 
 ## Import an existing file master key
 

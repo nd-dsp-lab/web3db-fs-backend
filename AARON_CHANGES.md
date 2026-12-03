@@ -1,6 +1,7 @@
 # Aaron’s changes
 
-This branch starts at backend `45e62ee` and has two commits. Upstream Besu
+This branch starts at backend `45e62ee`: one app-improvement commit, one deployment-support
+commit, followed by documentation cleanup. Upstream Besu
 integration and the existing Besu migration/runbook documents are not our changes.
 
 ## 1. General app improvements
@@ -25,7 +26,9 @@ Python/Gramine tool invocation and library discovery, signer/state locations,
 sealed cache/funding/log configuration, eight workers and malloc arena settings,
 512 MB enclave, 16 thread slots, EDMM off and remote attestation off.
 Some may be useful elsewhere; they have not been established as portable defaults.
-Do not commit these files wholesale without reviewing that local diff.
+For a new SGX system, give the agent the prompt in
+[AGENT_SETUP.md](AGENT_SETUP.md#prompt-for-an-agent-on-a-new-sgx-system).
+Adapt these files for that host rather than copying the 03 settings blindly.
 
 03’s actual RPC/contract/login settings, IPFS identity/peering/data and keys are
 local runtime state, not tracked source. A pull does not reproduce them.
@@ -35,11 +38,3 @@ The IPFS Docker Compose was not changed or standardized.
 
 - Frontend `fix/transient-thumbnail-retry`: retry temporary thumbnail failures on a later mount. No port/proxy change.
 - `web3fs.node`: optional server-local importer, separate from these two backend commits. Its push requires repository Write access.
-
-## Still to verify
-
-Test the committed code in an isolated 06 checkout, adapting SGX configuration
-for that host. Then test upload on 03 → download on 06 with matching file keys,
-permissions and IPFS connectivity. Neither portability nor this cross-host path
-is proven by the tests on 03. Production TLS/attestation and standardized IPFS
-container setup remain separate work.
