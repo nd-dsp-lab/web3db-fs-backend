@@ -14,10 +14,10 @@ control still holds — all while leaving the existing Besu chain `20260928` and
 `FileStorage` contract unchanged.
 
 All locally-verifiable test phases (P0–P5) passed. The two cloud-only checks (remote
-attestation, cloud flow-log capture) are deferred pending Azure Government access but
+attestation, cloud flow-log capture) are deferred pending cloud-provider access but
 reuse existing infrastructure. The production `upload`/`download` rewiring is now
 implemented in the follow-up branch `feature/split-model-upload-download` (see
-SPLIT_MODEL_UPLOAD_DOWNLOAD.md); only the Azure-Gov-only checks remain deferred.
+SPLIT_MODEL_UPLOAD_DOWNLOAD.md); only the cloud-only checks remain deferred.
 
 ## 1. Objective
 
@@ -41,7 +41,7 @@ Node A (IPFS, no TEE)  <-- ciphertext P2P -->  Node B (IPFS, no TEE)
 ```
 
 - **IPFS nodes** (stock kubo, no TEE): encrypt/decrypt locally with a per-file DEK; exchange ciphertext P2P.
-- **Key service** (the only TEE component; Azure Gov enclave in production): holds the master/KEK key, does DEK wrap/re-wrap, and gates every rewrap on the on-chain ACL.
+- **Key service** (the only TEE component; a confidential-computing enclave in production): holds the master/KEK key, does DEK wrap/re-wrap, and gates every rewrap on the on-chain ACL.
 - **Besu chain `20260928`**: `FileStorage` contract records CID/ACL/audit (unchanged).
 
 ## 3. Implementation (changes)
@@ -93,7 +93,7 @@ Two stock kubo nodes (separate `IPFS_PATH`, isolated ports).
 | Case | Result |
 |---|---|
 | T2.1 cloud rejects a full file (413 size gate) | PASS |
-| T2.2 remote attestation via MAA | DEFERRED (cloud) |
+| T2.2 remote attestation | DEFERRED (cloud) |
 | T2.3 re-wrap for authorized reader | PASS |
 | T2.4 master key never leaves (public key only) | PASS |
 
@@ -118,7 +118,7 @@ Two stock kubo nodes (separate `IPFS_PATH`, isolated ports).
 | T5.1 no data plane in cloud (size gate) | PASS (local) |
 | T5.2 cloud sees only wrapped keys (846 bytes vs 10 MB) | PASS (local) |
 | T5.3 ciphertext undecryptable in transit | PASS |
-| T5.1/T5.2 flow-log capture (Azure NSG) | DEFERRED (cloud) |
+| T5.1/T5.2 flow-log capture (cloud) | DEFERRED (cloud) |
 
 **Key evidence (T5.2):** a 10 MB file (10,485,760 bytes) encrypted and pushed to IPFS; the
 key service received a single 846-byte request (wrapped 256-byte DEK + reader public key),
@@ -148,8 +148,8 @@ and any blob over 1024 bytes is rejected with `413`.
 
 ## 7. Limitations & remaining work
 
-1. **Cloud-only (blocked on Azure Gov access):** P2 attestation (MAA) and P5 flow-log capture
-   (NSG / Network Watcher). The repo already has SGX/MAA attestation machinery
+1. **Cloud-only (blocked on cloud-provider access):** P2 attestation and P5 flow-log capture
+   (cloud flow logs). The repo already has SGX attestation machinery
    (`sgx/verify-attestation.py`), so this is reuse of existing infrastructure, not new crypto.
 2. **Production integration** — implemented in the follow-up branch
    `feature/split-model-upload-download` (see SPLIT_MODEL_UPLOAD_DOWNLOAD.md):

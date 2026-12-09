@@ -1,7 +1,7 @@
 """Local key service for the split model.
 
 In production this is the one component that runs inside a confidential
-enclave (Azure Gov SEV-SNP / SGX); this module is the local stand-in used to
+enclave (Intel SGX); this module is the local stand-in used to
 validate the wrap/re-wrap protocol before any enclave deployment.
 
 The service holds a single RSA keypair (the key-encrypting key). Nodes never

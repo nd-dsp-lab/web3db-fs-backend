@@ -69,7 +69,7 @@ Two planes:
 - **IPFS nodes** (stock kubo, no TEE): encrypt/decrypt with a **per-file DEK**
   (data-encryption key); exchange ciphertext peer-to-peer. They never hold the
   KEK.
-- **Key service** (the only TEE; Azure Gov enclave in production): holds the
+- **Key service** (the only TEE; a confidential-computing enclave in production): holds the
   **KEK** (RSA private key), wraps/re-wraps DEKs, and gates every re-wrap on the
   on-chain ACL.
 - **Besu chain** — `FileStorage` contract records CID / ownership / permissions
@@ -274,15 +274,15 @@ the main line (`develop`).
 1. **Rebase onto `develop`** — the branch is currently behind `develop` (which
    added download/`file-key` changes) and will conflict in
    `app/routers/download.py` + tests. Rebase and re-run the suite before merging.
-2. **Cloud-only checks (blocked on Azure Gov access):** remote attestation via
-   MAA (`sgx/verify-attestation.py` already exists) and flow-log capture (NSG /
-   Network Watcher) to prove file bytes never reach the cloud. These reuse
-   existing infra, not new crypto.
+2. **Cloud-only checks (blocked on cloud-provider access):** remote attestation
+   (`sgx/verify-attestation.py` already exists) and cloud flow-log capture to
+   prove file bytes never reach the cloud. These reuse existing infra, not new
+   crypto.
 3. **Resolve the dedup decision** (§5.1) — still open.
 4. **Optional hardening:** split the node's OAEP and signing keys; add a request
    body size limit at the key-service proxy/middleware (defense in depth); pin
    `KEY_SERVICE_PUBLIC_KEY` in production rather than trusting the unauthenticated
    `/public-key` fetch.
-5. **Deploy:** sign + deploy the key service to the Azure Gov enclave; wire
+5. **Deploy:** sign + deploy the key service to the cloud enclave; wire
    `KEY_SERVICE_URL`/`KEY_SERVICE_TRUSTED_NODE_KEYS`/`KEY_SERVICE_PRIVATE_KEY` and
    the chain config (`CONTRACT_ADDRESS`, `RPC_URL`) in production.
