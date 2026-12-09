@@ -113,6 +113,21 @@ Wired the production upload/download path to the DEK envelope + key service.
 | `tests/*`                        | Envelope + keyclient + DEK-download + e2e updates.                                       |
 | `SPLIT_MODEL_UPLOAD_DOWNLOAD.md` | The branch-specific doc.                                                                 |
 
+### Phase C — security hardening (commits `8c56c7c`, `c7e5383`)
+
+Closed the holes found in review, on the same `feature/split-model-upload-download`
+branch.
+
+| File                    | What it adds                                                                                       |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `keyservice.py`         | Node-signature verification over the rewrap payload; fail-closed init; on-chain owner lookup; `__main__` builds a real contract + `ChainAuthorizer` (no `allow_insecure`). |
+| `app/keyclient.py`      | Signs each rewrap request; wraps the DEK bound to the owner address (OAEP label).                  |
+| `app/routers/upload.py` | Passes the uploader into `wrap_dek` so the DEK is owner-bound.                                     |
+| `app/routers/download.py`| Skips a single undecryptable file in folder-zip instead of failing the whole zip.                  |
+| `app/filecrypto.py`     | Truncated-envelope length guard; corrected stale docstring.                                        |
+| `.env.example`          | Trusted-node keys, KEK, and chain config for the runnable service.                                 |
+| `tests/*`               | Node-signature, owner-binding, spliced-owner, and spliced-download tests.                          |
+
 ***
 
 ## 5. Design decisions & rationale
@@ -196,8 +211,6 @@ splicing) gets a wrapped key that fails to decrypt — the on-chain owner of the
 spliced CID is the attacker, not the label the DEK was wrapped with.
 
 ***
-
-## 6. The on-IPFS envelope format (`W3FSDEK2`)
 
 ## 6. The on-IPFS envelope format (`W3FSDEK2`)
 
