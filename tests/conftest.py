@@ -12,6 +12,8 @@ import tempfile
 import time
 from types import SimpleNamespace
 
+from Crypto.PublicKey import RSA  # noqa: E402
+
 # --- hermetic environment (must precede app imports) ---
 os.environ.setdefault("AUTH_SECRET", "00" * 32)
 # filecrypto auto-generates its master key at this path on first use; point
@@ -23,6 +25,14 @@ os.environ.setdefault("INFURA_URL", "http://localhost:9")  # unreachable on purp
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 os.environ.setdefault("LOG_DIR", "")  # console only; don't write a log file during tests
 
+# Split-model key service: one hermetic RSA keypair for the cloud key service
+# (public key the node wraps uploads under) and one for the node itself, so the
+# upload/download paths never hit a real key service or the network.
+_TEST_KS_KEY = RSA.generate(2048)
+_TEST_NODE_KEY = RSA.generate(2048)
+os.environ.setdefault("KEY_SERVICE_PUBLIC_KEY", _TEST_KS_KEY.publickey().export_key().decode())
+os.environ.setdefault("KEY_SERVICE_NODE_PRIVATE_KEY", _TEST_NODE_KEY.export_key().decode())
+
 APP_DIR = os.path.join(os.path.dirname(__file__), "..", "app")
 sys.path.insert(0, os.path.abspath(APP_DIR))
 
@@ -32,6 +42,18 @@ from eth_account.messages import encode_defunct  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 ZERO_ADDR = "0x0000000000000000000000000000000000000000"
+
+
+@pytest.fixture
+def key_service_keypair():
+    """The hermetic key-service keypair as ``(public_pem, private_pem)``."""
+    return (_TEST_KS_KEY.publickey().export_key().decode(), _TEST_KS_KEY.export_key().decode())
+
+
+@pytest.fixture
+def node_keypair():
+    """The hermetic node keypair as ``(public_pem, private_pem)``."""
+    return (_TEST_NODE_KEY.publickey().export_key().decode(), _TEST_NODE_KEY.export_key().decode())
 
 
 @pytest.fixture

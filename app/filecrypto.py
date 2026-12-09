@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import struct
 import threading
 
 from Crypto.Cipher import AES
@@ -100,6 +101,41 @@ def unwrap_dek(blob: bytes) -> bytes:
     tag = blob[_NONCE_LEN:_NONCE_LEN + _TAG_LEN]
     ciphertext = blob[_NONCE_LEN + _TAG_LEN:]
     return AES.new(_master_key(), AES.MODE_GCM, nonce=nonce).decrypt_and_verify(ciphertext, tag)
+
+
+# --- split-model DEK envelope ---
+# The on-IPFS format for the split model: the per-file DEK is wrapped under the
+# key service's public key and embedded in a header, followed by the GCM-sealed
+# payload (nonce || tag || ciphertext). The node that stores this sees only the
+# wrapped key + ciphertext; recovering the DEK requires the cloud key service.
+DEK_MAGIC = b"W3FSDEK2"
+_MAX_WRAPPED_DEK_LEN = 1024
+
+
+def seal_with_dek(data: bytes, dek: bytes, wrapped_dek: bytes) -> bytes:
+    """Build the split-model envelope: ``DEK_MAGIC || wrapped_dek_len ||
+    wrapped_dek || encrypt_with_dek(data, dek)``."""
+    if len(wrapped_dek) > _MAX_WRAPPED_DEK_LEN:
+        raise ValueError("wrapped DEK too large")
+    sealed = encrypt_with_dek(data, dek)
+    return DEK_MAGIC + struct.pack(">I", len(wrapped_dek)) + wrapped_dek + sealed
+
+
+def is_dek_envelope(data: bytes) -> bool:
+    return data[:len(DEK_MAGIC)] == DEK_MAGIC
+
+
+def split_dek_envelope(blob: bytes):
+    """Return ``(wrapped_dek, sealed_payload)``; raises ValueError on bad format."""
+    if not is_dek_envelope(blob):
+        raise ValueError("not a DEK envelope")
+    off = len(DEK_MAGIC)
+    (wrapped_len,) = struct.unpack(">I", blob[off:off + 4])
+    off += 4
+    if wrapped_len > _MAX_WRAPPED_DEK_LEN or off + wrapped_len > len(blob):
+        raise ValueError("malformed DEK envelope")
+    wrapped_dek = blob[off:off + wrapped_len]
+    return wrapped_dek, blob[off + wrapped_len:]
 
 
 def encrypt(data: bytes) -> bytes:

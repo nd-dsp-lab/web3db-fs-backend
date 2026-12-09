@@ -15,9 +15,9 @@ control still holds — all while leaving the existing Besu chain `20260928` and
 
 All locally-verifiable test phases (P0–P5) passed. The two cloud-only checks (remote
 attestation, cloud flow-log capture) are deferred pending Azure Government access but
-reuse existing infrastructure. The one deliberately deferred engineering step is
-rewiring the production `upload`/`download` path to the DEK envelope — captured as a
-checklist below rather than shipped into live code.
+reuse existing infrastructure. The production `upload`/`download` rewiring is now
+implemented in the follow-up branch `feature/split-model-upload-download` (see
+SPLIT_MODEL_UPLOAD_DOWNLOAD.md); only the Azure-Gov-only checks remain deferred.
 
 ## 1. Objective
 
@@ -151,13 +151,17 @@ and any blob over 1024 bytes is rejected with `413`.
 1. **Cloud-only (blocked on Azure Gov access):** P2 attestation (MAA) and P5 flow-log capture
    (NSG / Network Watcher). The repo already has SGX/MAA attestation machinery
    (`sgx/verify-attestation.py`), so this is reuse of existing infrastructure, not new crypto.
-2. **Production integration (separate from P0–P5):** rewire `app/filecrypto.py`
-   `encrypt`/`decrypt`/`maybe_decrypt` + `routers/upload.py` + `routers/download.py` to the
-   DEK envelope + key service. Four decisions to confirm first:
-   - key-service public-key distribution (config/env),
-   - wrapped-DEK storage (recommended: embed in the ciphertext header),
-   - reader RSA keypair storage and how download passes `cid` + reader identity to the key service,
-   - key-service URL config.
+2. **Production integration** — implemented in the follow-up branch
+   `feature/split-model-upload-download` (see SPLIT_MODEL_UPLOAD_DOWNLOAD.md):
+   `app/keyclient.py` holds the node's RSA keypair and talks to the key service;
+   `app/filecrypto.py` gained the `W3FSDEK2` envelope (`seal_with_dek` /
+   `split_dek_envelope`); and `routers/upload.py` + `routers/download.py` now seal and
+   unseal with a per-file DEK. The four open decisions resolved as:
+   - key-service public key via `KEY_SERVICE_PUBLIC_KEY` (or fetched from `KEY_SERVICE_URL/public-key`),
+   - wrapped DEK embedded in the ciphertext header (`W3FSDEK2` envelope),
+   - one RSA keypair per node (generated at `secrets/node_rsa_key`, or `KEY_SERVICE_NODE_PRIVATE_KEY`),
+     with `cid` + the auth-token reader address passed to `/rewrap`,
+   - key-service URL via `KEY_SERVICE_URL`.
 
 ## 8. Appendix — environment & hygiene
 

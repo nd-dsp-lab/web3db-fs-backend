@@ -71,9 +71,12 @@ def test_upload_hands_ipfs_only_ciphertext(client, patch_contract, fake_ipfs, mo
                     data={"user_address": "0x1A28b19f6d2ea1A05F9eFFbcCcbF7E9571877981"})
 
     assert r.status_code == 200
-    assert filecrypto.is_encrypted(stored["s.txt"])
+    # Split model: uploads now store a DEK envelope (wrapped DEK + ciphertext),
+    # not the legacy single-master-key format, and never the plaintext.
+    assert filecrypto.is_dek_envelope(stored["s.txt"])
     assert b"PLAINTEXT-SENTINEL" not in stored["s.txt"]
-    assert filecrypto.decrypt(stored["s.txt"]) == b"PLAINTEXT-SENTINEL"
+    wrapped_dek, _sealed = filecrypto.split_dek_envelope(stored["s.txt"])
+    assert len(wrapped_dek) > 0
 
 
 def test_download_returns_decrypted_bytes(client, patch_contract, auth_token, fake_gateway):
@@ -132,3 +135,30 @@ def test_dek_wrap_unwrap_roundtrip():
 def test_dek_wrap_hides_dek():
     dek = filecrypto.generate_dek()
     assert dek not in filecrypto.wrap_dek(dek)
+
+
+# --- split-model DEK envelope (on-IPFS format) ---
+
+def test_dek_envelope_roundtrip():
+    dek = filecrypto.generate_dek()
+    data = b"envelope payload"
+    sealed = filecrypto.seal_with_dek(data, dek, b"W" * 256)
+    assert filecrypto.is_dek_envelope(sealed)
+    wrapped, payload = filecrypto.split_dek_envelope(sealed)
+    assert wrapped == b"W" * 256
+    assert filecrypto.decrypt_with_dek(payload, dek) == data
+
+
+def test_dek_envelope_rejects_oversized_wrapped_dek():
+    with pytest.raises(ValueError):
+        filecrypto.seal_with_dek(b"x", filecrypto.generate_dek(), b"W" * 1025)
+
+
+def test_split_dek_envelope_rejects_non_envelope():
+    with pytest.raises(ValueError):
+        filecrypto.split_dek_envelope(b"not an envelope")
+
+
+def test_dek_envelope_is_not_legacy_magic():
+    sealed = filecrypto.seal_with_dek(b"x" * 32, filecrypto.generate_dek(), b"W" * 256)
+    assert not filecrypto.is_encrypted(sealed)  # legacy W3FSENC1 magic differs

@@ -7,6 +7,7 @@ from fastapi import APIRouter, UploadFile, Form
 from fastapi.responses import JSONResponse
 
 import filecrypto
+import keyclient
 import ipfs
 from configure import w3, contract
 from constants import ZERO_ADDRESS
@@ -42,6 +43,18 @@ def _released_cids(func_name: str, func_params: dict) -> list:
     return []
 
 
+def _seal(data: bytes) -> bytes:
+    """Seal file bytes for IPFS with a fresh per-file DEK.
+
+    The DEK is wrapped under the key service's public key and embedded in the
+    envelope header, so the node stores only ciphertext plus a wrapped key. The
+    DEK is random per upload, so identical content no longer dedupes by CID —
+    the split model accepts that trade-off rather than leak content equality.
+    """
+    dek = filecrypto.generate_dek()
+    return filecrypto.seal_with_dek(data, dek, keyclient.wrap_dek(dek))
+
+
 # Register the file to ipfs and get a cid.
 #
 # Sync on purpose, despite the I/O: every call in here — the IPFS HTTP API,
@@ -51,10 +64,9 @@ def _released_cids(func_name: str, func_params: dict) -> list:
 # file rather than awaiting it, for the same reason.
 @router.post("/upload")
 def upload_file(file: UploadFile, user_address: str = Form(...), folder_path: str = Form(""), file_format: Optional[str] = None):
-    # Sealed before IPFS ever sees it: the node stores only ciphertext, and
-    # the CID (computed below) addresses the ciphertext. Encryption is
-    # deterministic, so the duplicate checks still catch identical content.
-    file_data = filecrypto.encrypt(file.file.read())
+    # Sealed before IPFS ever sees it: the node stores only ciphertext plus a
+    # wrapped DEK, and the CID (computed below) addresses that envelope.
+    file_data = _seal(file.file.read())
 
     # 1. Add to IPFS unpinned — just to compute the CID. Pinning is deferred
     # until the duplicate check passes, so a rejected duplicate never touches
@@ -141,7 +153,7 @@ def upload_folder(
         actual_filename = file.filename.split('/')[-1]
 
         # Read, seal (see /upload), and add to IPFS
-        file_data = filecrypto.encrypt(file.file.read())
+        file_data = _seal(file.file.read())
         # Add unpinned — pin only after the duplicate checks pass (see /upload)
         try:
             cid = ipfs.add_unpinned(actual_filename, file_data)

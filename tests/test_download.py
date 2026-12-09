@@ -6,6 +6,11 @@ wire it up and that the bytes/headers they emit are right.
 import io
 import zipfile
 
+from Crypto.Cipher import PKCS1_OAEP
+from Crypto.PublicKey import RSA
+
+import filecrypto
+import keyclient
 from permissions import READ, DOWNLOAD
 
 OWNER = "0x1a28b19f6d2ea1a05f9effbcccbf7e9571877981"
@@ -80,6 +85,33 @@ def test_download_gateway_miss_is_502(client, patch_contract, auth_token, fake_g
     r = client.get("/download/cidA/a.pdf", headers={"x-auth-token": auth_token(OWNER)})
     assert r.status_code == 502
     assert "error" in r.json()
+
+
+def test_download_dek_envelope_roundtrip(
+        client, patch_contract, auth_token, fake_gateway,
+        key_service_keypair, monkeypatch):
+    """A split-model DEK envelope is re-wrapped via the key service and decrypted."""
+    ks_public, ks_private = key_service_keypair
+    patch_contract(owners={"cidA": OWNER})
+
+    dek = filecrypto.generate_dek()
+    wrapped = PKCS1_OAEP.new(RSA.import_key(ks_public)).encrypt(dek)
+    sealed = filecrypto.seal_with_dek(b"SEALED CONTENT", dek, wrapped)
+    fake_gateway({"cidA": sealed})
+
+    async def fake_rewrap(wrapped_dek, cid, reader_address):
+        assert cid == "cidA"
+        assert reader_address == OWNER
+        # Simulate the cloud key service: unwrap with the KEK, re-wrap for this node.
+        dek = PKCS1_OAEP.new(RSA.import_key(ks_private)).decrypt(wrapped_dek)
+        return PKCS1_OAEP.new(RSA.import_key(keyclient.node_public_key_pem())).encrypt(dek)
+
+    monkeypatch.setattr(keyclient, "rewrap", fake_rewrap)
+
+    r = client.get("/download/cidA/a.txt", headers={"x-auth-token": auth_token(OWNER)})
+
+    assert r.status_code == 200
+    assert r.content == b"SEALED CONTENT"
 
 
 # --- /download-folder ---

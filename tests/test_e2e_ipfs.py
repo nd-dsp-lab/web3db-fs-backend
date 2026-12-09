@@ -22,6 +22,10 @@ import zipfile
 import pytest
 import requests
 
+from Crypto.Cipher import PKCS1_OAEP
+from Crypto.PublicKey import RSA
+
+import keyclient
 import routers.upload as upload
 from configure import IPFS_API_URL
 
@@ -51,12 +55,29 @@ def stub_chain(monkeypatch):
     monkeypatch.setattr(upload, "prepare_inherited_shares", lambda *a: ([], []))
 
 
+@pytest.fixture
+def stub_key_service(monkeypatch, key_service_keypair):
+    """Stub only the cloud key-service rewrap.
+
+    These tests target real-IPFS byte-for-byte round trips, not the cloud HTTP
+    hop, so the rewrap is simulated locally with the hermetic keypair — exactly
+    what the key service would do with the KEK and the node's public key.
+    """
+    ks_public, ks_private = key_service_keypair
+
+    async def fake_rewrap(wrapped_dek, cid, reader_address):
+        dek = PKCS1_OAEP.new(RSA.import_key(ks_private)).decrypt(wrapped_dek)
+        return PKCS1_OAEP.new(RSA.import_key(keyclient.node_public_key_pem())).encrypt(dek)
+
+    monkeypatch.setattr(keyclient, "rewrap", fake_rewrap)
+
+
 def _unique(prefix=b"%PDF-1.5 "):
     """Fresh content per run: a repeat CID would hit the duplicate check."""
     return prefix + os.urandom(64)
 
 
-def test_single_upload_round_trips_byte_for_byte(client, patch_contract, auth_token, stub_chain):
+def test_single_upload_round_trips_byte_for_byte(client, patch_contract, auth_token, stub_chain, stub_key_service):
     contract = patch_contract()
     content = _unique()
 
@@ -73,7 +94,7 @@ def test_single_upload_round_trips_byte_for_byte(client, patch_contract, auth_to
 
 
 def test_folder_upload_round_trips_with_webkit_relative_path(
-        client, patch_contract, auth_token, stub_chain):
+        client, patch_contract, auth_token, stub_chain, stub_key_service):
     """The exact production failure: Chrome sends the relative path as the
     multipart filename. Downloading must return the PDF, not a listing page."""
     contract = patch_contract()
@@ -110,7 +131,7 @@ def test_folder_upload_stores_a_file_cid_not_a_directory(client, patch_contract,
     assert links == [], f"stored CID is a directory containing {[l['Name'] for l in links]}"
 
 
-def test_multi_file_folder_upload_and_zip_download(client, patch_contract, auth_token, stub_chain):
+def test_multi_file_folder_upload_and_zip_download(client, patch_contract, auth_token, stub_chain, stub_key_service):
     contract = patch_contract()
     a, b = _unique(b"AAA"), _unique(b"BBB")
 
@@ -147,21 +168,17 @@ def test_uploaded_content_is_pinned(client, patch_contract, stub_chain):
     assert pins.status_code == 200, f"content not pinned: {pins.text}"
 
 
-def test_duplicate_upload_is_rejected_without_unpinning_the_original(
-        client, patch_contract, stub_chain):
-    """A rejected duplicate must leave the first owner's pin untouched —
-    unpinning here used to GC data out from under them."""
-    contract = patch_contract()
+def test_identical_content_yields_distinct_cids(client, patch_contract, stub_chain):
+    """The split model uses a random per-file DEK, so identical plaintext yields
+    distinct CIDs — no cross-user content dedup that would leak content equality."""
+    patch_contract()
     content = _unique()
 
-    first = client.post("/upload", files={"file": ("dup.bin", content)},
+    first = client.post("/upload", files={"file": ("same.bin", content)},
                         data={"user_address": OWNER})
-    cid = first.json()["cid"]
-    contract._owners[cid] = OWNER
-
-    second = client.post("/upload", files={"file": ("dup.bin", content)},
+    second = client.post("/upload", files={"file": ("same.bin", content)},
                          data={"user_address": OWNER})
-    assert second.status_code == 409
 
-    pins = requests.post(f"{IPFS_API_URL}/pin/ls", params={"arg": cid}, timeout=10)
-    assert pins.status_code == 200, "duplicate rejection unpinned the original"
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()["cid"] != second.json()["cid"]

@@ -12,6 +12,7 @@ from fastapi.responses import Response, FileResponse, JSONResponse
 from web3 import Web3
 
 import filecrypto
+import keyclient
 from configure import IPFS_GATEWAY_URL, contract
 from security import verify_auth_token, can_download, require_download_access
 
@@ -28,13 +29,30 @@ def _content_disposition(filename: str) -> str:
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
 
 
+async def _decrypt_content(content: bytes, cid: str, address: str) -> bytes:
+    """Decrypt an IPFS payload.
+
+    Split-model DEK envelopes go through the key service: the embedded DEK is
+    re-wrapped for this node (after the on-chain ACL check) and then used to
+    decrypt. Legacy single-master-key files and plain pre-encryption files fall
+    back to maybe_decrypt untouched.
+    """
+    if filecrypto.is_dek_envelope(content):
+        wrapped_dek, sealed = filecrypto.split_dek_envelope(content)
+        rewrapped = await keyclient.rewrap(wrapped_dek, cid, address)
+        dek = keyclient.unwrap_dek(rewrapped)
+        return filecrypto.decrypt_with_dek(sealed, dek)
+    return filecrypto.maybe_decrypt(content)
+
+
 # endpoint for downloading a file from ipfs -> updated
 @router.get("/download/{cid}/{filename}")
 async def download_file_with_name(cid: str, filename: str, x_auth_token: Optional[str] = Header(None)):
     denied = require_download_access(cid, x_auth_token)
     if denied:
         return denied
-    logger.info("Serving %s (%s) to %s", filename, cid, verify_auth_token(x_auth_token or ""))
+    address = verify_auth_token(x_auth_token or "")
+    logger.info("Serving %s (%s) to %s", filename, cid, address)
     try:
         # follow_redirects: kubo's gateway 301-redirects /ipfs/{cid} to the
         # subdomain gateway ({cid}.ipfs.localhost)
@@ -48,7 +66,7 @@ async def download_file_with_name(cid: str, filename: str, x_auth_token: Optiona
         # Sealed uploads decrypt here, after the permission check; legacy
         # plaintext files pass through. A tampered ciphertext raises and
         # lands in the 502 below rather than serving garbage.
-        content = filecrypto.maybe_decrypt(response.content)
+        content = await _decrypt_content(response.content, cid, address)
 
         # Return the full bytes with an explicit Content-Length (not a chunked
         # StreamingResponse): the reverse proxy speaks HTTP/1.0, where chunked
@@ -103,7 +121,7 @@ async def download_folder_zip(path: str, x_auth_token: Optional[str] = Header(No
                 response = await client.get(f"{IPFS_GATEWAY_URL}/{cid}")
                 if response.status_code == 200:
                     try:
-                        zf.writestr(f"{folder_name}/{rel}", filecrypto.maybe_decrypt(response.content))
+                        zf.writestr(f"{folder_name}/{rel}", await _decrypt_content(response.content, cid, address))
                     except ValueError:
                         # One tampered file shouldn't sink the whole zip
                         logger.warning("download-folder: skipping %s (%s), ciphertext failed verification", cid, rel)
@@ -157,6 +175,7 @@ async def get_thumbnail(cid: str, x_auth_token: Optional[str] = Header(None)):
     denied = require_download_access(cid, x_auth_token)
     if denied:
         return denied
+    address = verify_auth_token(x_auth_token or "")
 
     os.makedirs(THUMBS_DIR, exist_ok=True)
     thumb_path = os.path.join(THUMBS_DIR, f"{cid}.jpg")
@@ -170,7 +189,7 @@ async def get_thumbnail(cid: str, x_auth_token: Optional[str] = Header(None)):
 
             # Decrypt before sniffing the type — sealed bytes all look alike.
             # A verification failure raises into the except below -> 404.
-            content = filecrypto.maybe_decrypt(response.content)
+            content = await _decrypt_content(response.content, cid, address)
             if content[:5] == b"%PDF-":
                 # First page of a PDF, rendered via PyMuPDF
                 import fitz
