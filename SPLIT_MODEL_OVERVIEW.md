@@ -161,11 +161,30 @@ about. Each is stated with the reasoning and the trade-off.
   address (from the auth token) is still passed through for the ACL check.
 - **Why:** keeps the existing frontend UX unchanged (client still gets plaintext
   back).
-- **Trade-off / open question:** this is the natural place where the
-  "no-dedup" and "where does the reader key live" decisions meet. If the reader
-  keypair were instead generated client-side, the backend would return ciphertext
-  - a re-wrapped DEK and the browser would decrypt — a larger change that touches
-    the frontend.
+
+### 5.5 Caller authentication — node-signed rewrap (wallet-signature is cleaner)
+
+The key service must authenticate *who is asking* for a rewrap; otherwise anyone
+could claim to be the owner and get a DEK re-wrapped to their own key. This
+branch uses **node-signed requests**:
+
+- Each backend node has an RSA keypair; the key service holds a registry of
+  trusted node public keys (`KEY_SERVICE_TRUSTED_NODE_KEYS`).
+- The node signs the canonical rewrap payload (`wrapped_dek || node public key ||
+  cid || reader_address`) with its private key; the key service verifies it before
+  checking the ACL.
+
+This is a pragmatic compromise that avoids touching the frontend: the key service
+still trusts the node to report `reader_address` correctly, so a **compromised
+node** could impersonate any reader. The **cleaner** design is a **wallet
+signature** — the end user signs the rewrap request (nonce + cid + node public
+key), so identity is proven by the reader, not the node — but that requires a
+frontend change. Recorded here so the trade-off is explicit.
+
+### 5.6 Backward compatibility
+
+- Legacy `W3FSENC1` files (single master key, deterministic) and pre-encryption
+  plaintext still decrypt via `maybe_decrypt`. Nothing already stored breaks.
 
 ### 5.5 Backward compatibility
 
@@ -190,11 +209,12 @@ cloud key service (which holds the KEK).
 
 ## 7. Configuration
 
-| Var                            | Purpose                                                                              |
-| ------------------------------ | ------------------------------------------------------------------------------------ |
-| `KEY_SERVICE_URL`              | Cloud key-service base URL; enables `rewrap`.                                        |
-| `KEY_SERVICE_PUBLIC_KEY`       | Optional PEM; pins the key-service public key (else fetched from `/public-key`).     |
-| `KEY_SERVICE_NODE_PRIVATE_KEY` | Optional PEM; the node's RSA private key (else generated at `secrets/node_rsa_key`). |
+| Var                              | Purpose                                                                                  |
+| -------------------------------- | ---------------------------------------------------------------------------------------- |
+| `KEY_SERVICE_URL`                | Cloud key-service base URL; enables `rewrap`.                                            |
+| `KEY_SERVICE_PUBLIC_KEY`         | Optional PEM; pins the key-service public key (else fetched from `/public-key`).         |
+| `KEY_SERVICE_NODE_PRIVATE_KEY`   | Optional PEM; the node's RSA private key (else generated at `secrets/node_rsa_key`).     |
+| `KEY_SERVICE_TRUSTED_NODE_KEYS`  | (Key-service side) comma-separated trusted node public PEMs; required, else it won't start. |
 
 See `.env.example` for the full set.
 
@@ -230,10 +250,15 @@ the main line (`develop`).
 
 ## 10. Remaining work
 
-1. **Cloud-only checks (blocked on Azure Gov access):** remote attestation via
+1. **Rebase onto `develop`** — the branch is currently behind `develop` (which
+   added download/`file-key` changes) and will conflict in
+   `app/routers/download.py` + tests. Rebase and re-run the suite before merging.
+2. **Cloud-only checks (blocked on Azure Gov access):** remote attestation via
    MAA (`sgx/verify-attestation.py` already exists) and flow-log capture (NSG /
    Network Watcher) to prove file bytes never reach the cloud. These reuse
    existing infra, not new crypto.
-2. **Resolve the dedup decision** (§5.1) — the only open design question.
-3. **Deploy:** sign + deploy the key service to the Azure Gov enclave; wire
-   `KEY_SERVICE_URL`/keys in production.
+3. **Resolve the dedup decision** (§5.1) — still open.
+4. **Optional hardening:** split the node's OAEP and signing keys; add a request
+   body size limit at the key-service proxy/middleware (defense in depth).
+5. **Deploy:** sign + deploy the key service to the Azure Gov enclave; wire
+   `KEY_SERVICE_URL`/`KEY_SERVICE_TRUSTED_NODE_KEYS`/keys in production.

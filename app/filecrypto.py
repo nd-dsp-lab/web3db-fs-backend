@@ -1,23 +1,21 @@
 """At-rest encryption for file bytes.
 
-New uploads are sealed with AES-256-GCM before they reach IPFS, so the host
-node (and anyone with disk access, `ipfs cat` included) stores only
-ciphertext; downloads decrypt after the permission check. In production both
-ends happen inside the SGX enclave. Files stored before this existed remain
-plaintext — maybe_decrypt() passes anything without the magic header through
-untouched.
+Two formats coexist:
 
-Encryption is deterministic: the nonce is an HMAC of the plaintext's hash
-under the master key, so identical content encrypts to identical bytes and
-the CID-based duplicate detection keeps working. Nonce reuse can therefore
-only happen for identical plaintext, where it reveals nothing beyond the
-content equality that content addressing exposes by design.
+* Split-model DEK envelope (``W3FSDEK2``) — what uploads use now. Each file is
+  sealed with a fresh random per-file DEK via AES-256-GCM, and the DEK is wrapped
+  under the cloud key service's public key and embedded in the header. The node
+  stores only ciphertext + a wrapped key; downloads recover the DEK through the
+  key service.
+* Legacy single-master-key format (``W3FSENC1``) — deterministic, retained so
+  previously stored files still decrypt. Its nonce is an HMAC of the plaintext
+  hash under the master key, so identical content encrypted to identical bytes
+  and the CID-based duplicate detection worked.
 
-The master key is generated on first use next to the other secrets — inside
-the Gramine encrypted mount in production, so it never exists in plaintext
-outside the enclave. Losing it makes every encrypted file unreadable; it is
-sealed to the enclave signing identity, not to this machine, so re-signed
-upgrades keep access.
+Pre-encryption plaintext files pass through maybe_decrypt() untouched. The
+master key (legacy path) is generated on first use next to the other secrets —
+inside the Gramine encrypted mount in production, so it never exists in
+plaintext outside the enclave.
 """
 import hashlib
 import hmac
@@ -51,7 +49,8 @@ def _master_key() -> bytes:
                 except FileNotFoundError:
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     fresh = secrets.token_bytes(32)
-                    with open(path, "w") as f:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w") as f:
                         f.write(fresh.hex())
                     _key = fresh
     return _key
@@ -130,6 +129,8 @@ def split_dek_envelope(blob: bytes):
     if not is_dek_envelope(blob):
         raise ValueError("not a DEK envelope")
     off = len(DEK_MAGIC)
+    if len(blob) < off + 4:
+        raise ValueError("malformed DEK envelope")
     (wrapped_len,) = struct.unpack(">I", blob[off:off + 4])
     off += 4
     if wrapped_len > _MAX_WRAPPED_DEK_LEN or off + wrapped_len > len(blob):

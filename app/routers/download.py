@@ -122,9 +122,12 @@ async def download_folder_zip(path: str, x_auth_token: Optional[str] = Header(No
                 if response.status_code == 200:
                     try:
                         zf.writestr(f"{folder_name}/{rel}", await _decrypt_content(response.content, cid, address))
-                    except ValueError:
-                        # One tampered file shouldn't sink the whole zip
-                        logger.warning("download-folder: skipping %s (%s), ciphertext failed verification", cid, rel)
+                    except Exception:
+                        # One undecryptable file (tampered ciphertext, key-service
+                        # error, or missing key-service config) shouldn't sink the
+                        # whole zip; skip it and deliver the rest.
+                        logger.warning("download-folder: skipping %s (%s), decryption failed",
+                                       cid, rel, exc_info=True)
                 else:
                     logger.warning("download-folder: skipping %s (%s), gateway %s", cid, rel, response.status_code)
     return Response(
