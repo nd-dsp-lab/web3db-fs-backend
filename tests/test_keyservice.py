@@ -19,16 +19,17 @@ def _sign_rewrap(node_key, wrapped_dek, reader_public_pem, cid, reader_address):
     return pkcs1_15.new(node_key).sign(SHA256.new(payload))
 
 
-def _secure_service(authorizer_answer=True):
-    """A key service with a node-signature-verified, ACL-gated config."""
+def _secure_service(authorizer_answer=True, owner="0x" + "0" * 40):
+    """A fully-gated key service (node auth + ACL + owner binding)."""
     ks = keyservice.generate_keypair()
     node = keyservice.generate_keypair()
     svc = keyservice.KeyService(
         keyservice.private_pem(ks),
         authorizer=lambda cid, addr: authorizer_answer,
         trusted_node_keys=[keyservice.public_pem(node)],
+        owner_lookup=lambda cid: owner,
     )
-    return svc, ks, node
+    return svc, ks, node, owner
 
 
 def test_rsa_wrap_unwrap_roundtrip():
@@ -90,44 +91,72 @@ def test_keyservice_fails_closed_without_authorizer_or_trusted_keys():
 
 
 def test_rewrap_verifies_node_signature():
-    svc, _ks, node = _secure_service()
+    svc, _ks, node, owner = _secure_service()
     dek = b"\x05" * 32
-    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem)
+    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem, label=owner)
     sig = _sign_rewrap(node, wrapped, keyservice.public_pem(node), "cid", "0x" + "0" * 40)
     rewrapped = svc.rewrap(wrapped, keyservice.public_pem(node), "cid", "0x" + "0" * 40, sig)
     assert keyservice.unwrap_dek_rsa(rewrapped, keyservice.private_pem(node)) == dek
 
 
 def test_rewrap_rejects_untrusted_node_key():
-    svc, _ks, _node = _secure_service()
+    svc, _ks, _node, owner = _secure_service()
     other = keyservice.generate_keypair()
     dek = b"\x06" * 32
-    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem)
+    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem, label=owner)
     with pytest.raises(keyservice.AccessDenied):
         svc.rewrap(wrapped, keyservice.public_pem(other), "cid", "0x" + "0" * 40)
 
 
 def test_rewrap_rejects_missing_signature():
-    svc, _ks, node = _secure_service()
+    svc, _ks, node, owner = _secure_service()
     dek = b"\x07" * 32
-    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem)
+    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem, label=owner)
     with pytest.raises(keyservice.AccessDenied):
         svc.rewrap(wrapped, keyservice.public_pem(node), "cid", "0x" + "0" * 40)
 
 
 def test_rewrap_rejects_bad_signature():
-    svc, _ks, node = _secure_service()
+    svc, _ks, node, owner = _secure_service()
     dek = b"\x08" * 32
-    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem)
+    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem, label=owner)
     # Signed over a different cid, so verification must fail for this cid.
     sig = _sign_rewrap(node, wrapped, keyservice.public_pem(node), "OTHER-CID", "0x" + "0" * 40)
     with pytest.raises(keyservice.AccessDenied):
         svc.rewrap(wrapped, keyservice.public_pem(node), "cid", "0x" + "0" * 40, sig)
 
 
+def test_rewrap_binds_dek_to_owner():
+    svc, _ks, node, owner = _secure_service()
+    dek = b"\x09" * 32
+    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem, label=owner)
+    sig = _sign_rewrap(node, wrapped, keyservice.public_pem(node), "cid", "0x" + "0" * 40)
+    rewrapped = svc.rewrap(wrapped, keyservice.public_pem(node), "cid", "0x" + "0" * 40, sig)
+    assert keyservice.unwrap_dek_rsa(rewrapped, keyservice.private_pem(node)) == dek
+
+
+def test_rewrap_rejects_spliced_owner():
+    # DEK wrapped for the true owner; the chain reports a different owner for
+    # the (spliced) cid. Unwrap under the wrong label must fail closed.
+    ks = keyservice.generate_keypair()
+    node = keyservice.generate_keypair()
+    svc = keyservice.KeyService(
+        keyservice.private_pem(ks),
+        authorizer=lambda cid, addr: True,
+        trusted_node_keys=[keyservice.public_pem(node)],
+        owner_lookup=lambda cid: "0x" + "1" * 40,  # spliced cid owned by attacker
+    )
+    dek = b"\x0a" * 32
+    wrapped = keyservice.wrap_dek_rsa(dek, svc.public_key_pem, label="0x" + "0" * 40)
+    sig = _sign_rewrap(node, wrapped, keyservice.public_pem(node), "spliced", "0x" + "1" * 40)
+    with pytest.raises(keyservice.AccessDenied):
+        svc.rewrap(wrapped, keyservice.public_pem(node), "spliced", "0x" + "1" * 40, sig)
+
+
 class _FakeChain:
-    def __init__(self, allow):
+    def __init__(self, allow, owner="0x0"):
         self._allow = allow
+        self._owner = owner
 
     @property
     def functions(self):
@@ -136,7 +165,14 @@ class _FakeChain:
     def canDownload(self, cid, user):
         return SimpleNamespace(call=lambda: self._allow)
 
+    def getFileOwner(self, cid):
+        return SimpleNamespace(call=lambda: self._owner)
+
 
 def test_chain_authorizer_queries_canDownload():
     assert keyservice.ChainAuthorizer(_FakeChain(True))("cid", "0x0") is True
     assert keyservice.ChainAuthorizer(_FakeChain(False))("cid", "0x0") is False
+
+
+def test_chain_authorizer_queries_getFileOwner():
+    assert keyservice.ChainAuthorizer(_FakeChain(True, owner="0x123")).owner("cid") == "0x123"

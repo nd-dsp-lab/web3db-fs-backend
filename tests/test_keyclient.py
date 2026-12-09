@@ -2,6 +2,7 @@
 import os
 import sys
 
+import pytest
 from Crypto.Cipher import PKCS1_OAEP
 from Crypto.PublicKey import RSA
 
@@ -17,8 +18,19 @@ import keyservice
 def test_wrap_dek_uses_key_service_public_key(key_service_keypair):
     ks_public, ks_private = key_service_keypair
     dek = b"\x10" * 32
-    wrapped = keyclient.wrap_dek(dek)
-    assert PKCS1_OAEP.new(RSA.import_key(ks_private)).decrypt(wrapped) == dek
+    owner = "0x1a28b19f6d2ea1a05f9effbcccbf7e9571877981"
+    wrapped = keyclient.wrap_dek(dek, owner)
+    assert PKCS1_OAEP.new(RSA.import_key(ks_private), label=owner.lower().encode()).decrypt(wrapped) == dek
+
+
+def test_wrap_dek_binds_owner_label(key_service_keypair):
+    # The same DEK wrapped for a different owner must not unwrap under the
+    # wrong label — this is what blocks a spliced-CID re-registration.
+    ks_public, ks_private = key_service_keypair
+    dek = b"\x13" * 32
+    wrapped = keyclient.wrap_dek(dek, "0x" + "a" * 40)
+    with pytest.raises(ValueError):
+        PKCS1_OAEP.new(RSA.import_key(ks_private), label=b"0x" + b"b" * 40).decrypt(wrapped)
 
 
 def test_unwrap_dek_uses_node_private_key(node_keypair):

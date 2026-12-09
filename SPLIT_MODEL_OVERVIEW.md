@@ -186,12 +186,18 @@ frontend change. Recorded here so the trade-off is explicit.
 - Legacy `W3FSENC1` files (single master key, deterministic) and pre-encryption
   plaintext still decrypt via `maybe_decrypt`. Nothing already stored breaks.
 
-### 5.5 Backward compatibility
+### 5.7 Owner-bound DEK (closes CID splicing)
 
-- Legacy `W3FSENC1` files (single master key, deterministic) and pre-encryption
-  plaintext still decrypt via `maybe_decrypt`. Nothing already stored breaks.
+Each DEK is wrapped under the key service's public key with the **owner address as
+the OAEP label**; the key service resolves the on-chain `getFileOwner(cid)` and
+uses that as the label to unwrap. This ties each wrapped key to its true owner, so
+an attacker who re-registers someone else's ciphertext under an alternate CID (CID
+splicing) gets a wrapped key that fails to decrypt — the on-chain owner of the
+spliced CID is the attacker, not the label the DEK was wrapped with.
 
 ***
+
+## 6. The on-IPFS envelope format (`W3FSDEK2`)
 
 ## 6. The on-IPFS envelope format (`W3FSDEK2`)
 
@@ -215,6 +221,8 @@ cloud key service (which holds the KEK).
 | `KEY_SERVICE_PUBLIC_KEY`         | Optional PEM; pins the key-service public key (else fetched from `/public-key`).         |
 | `KEY_SERVICE_NODE_PRIVATE_KEY`   | Optional PEM; the node's RSA private key (else generated at `secrets/node_rsa_key`).     |
 | `KEY_SERVICE_TRUSTED_NODE_KEYS`  | (Key-service side) comma-separated trusted node public PEMs; required, else it won't start. |
+| `KEY_SERVICE_PRIVATE_KEY`        | (Key-service side) the KEK PEM; persistent in production, else every DEK is lost on restart. |
+| `CONTRACT_ADDRESS` / `RPC_URL`   | (Key-service side) required so the runnable service can check on-chain permissions.      |
 
 See `.env.example` for the full set.
 
@@ -259,6 +267,9 @@ the main line (`develop`).
    existing infra, not new crypto.
 3. **Resolve the dedup decision** (§5.1) — still open.
 4. **Optional hardening:** split the node's OAEP and signing keys; add a request
-   body size limit at the key-service proxy/middleware (defense in depth).
+   body size limit at the key-service proxy/middleware (defense in depth); pin
+   `KEY_SERVICE_PUBLIC_KEY` in production rather than trusting the unauthenticated
+   `/public-key` fetch.
 5. **Deploy:** sign + deploy the key service to the Azure Gov enclave; wire
-   `KEY_SERVICE_URL`/`KEY_SERVICE_TRUSTED_NODE_KEYS`/keys in production.
+   `KEY_SERVICE_URL`/`KEY_SERVICE_TRUSTED_NODE_KEYS`/`KEY_SERVICE_PRIVATE_KEY` and
+   the chain config (`CONTRACT_ADDRESS`, `RPC_URL`) in production.

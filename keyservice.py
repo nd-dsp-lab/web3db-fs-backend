@@ -69,25 +69,35 @@ def verify_node_signature(payload: bytes, signature: bytes, public_pem: str) -> 
         return False
 
 
-def wrap_dek_rsa(dek: bytes, recipient_public_pem: str) -> bytes:
-    """RSA-OAEP-encrypt a DEK to a recipient's public key."""
-    return PKCS1_OAEP.new(RSA.import_key(recipient_public_pem)).encrypt(dek)
+def wrap_dek_rsa(dek: bytes, recipient_public_pem: str, label: str | None = None) -> bytes:
+    """RSA-OAEP-encrypt a DEK to a recipient's public key.
+
+    ``label`` binds the wrapped DEK to a value (the file's owner address in the
+    split model) so it can only be unwrapped with the same label — the key
+    service supplies the on-chain owner, closing the CID-splicing bypass.
+    """
+    oaep_label = label.encode("utf-8") if label is not None else b""
+    return PKCS1_OAEP.new(RSA.import_key(recipient_public_pem), label=oaep_label).encrypt(dek)
 
 
-def unwrap_dek_rsa(blob: bytes, private_pem: str) -> bytes:
+def unwrap_dek_rsa(blob: bytes, private_pem: str, label: str | None = None) -> bytes:
     """RSA-OAEP-decrypt a wrapped DEK with the matching private key.
 
-    Raises ValueError if the blob was tampered with or the key does not match.
+    Raises ValueError if the blob was tampered with, the key does not match, or
+    the label (if given) does not match the one used at wrap time.
     """
-    return PKCS1_OAEP.new(RSA.import_key(private_pem)).decrypt(blob)
+    oaep_label = label.encode("utf-8") if label is not None else b""
+    return PKCS1_OAEP.new(RSA.import_key(private_pem), label=oaep_label).decrypt(blob)
 
 
 class ChainAuthorizer:
-    """Gates rewrap on the on-chain FileStorage ACL (``canDownload``).
+    """Gates rewrap on the on-chain FileStorage ACL (``canDownload``) and owner.
 
     Wraps a web3 contract; each call answers "may this reader download this
     cid?" purely from the chain, so the key service keeps no ACL copy of its
-    own and revocation takes effect on the next block.
+    own and revocation takes effect on the next block. ``owner`` resolves the
+    on-chain file owner, which the key service uses as the OAEP label to bind
+    each wrapped DEK to its true owner.
     """
 
     def __init__(self, contract):
@@ -96,31 +106,43 @@ class ChainAuthorizer:
     def __call__(self, cid: str, reader_address: str) -> bool:
         return self._contract.functions.canDownload(cid, reader_address).call()
 
+    def owner(self, cid: str) -> str:
+        return self._contract.functions.getFileOwner(cid).call()
+
 
 class KeyService:
     """Holds the key-encrypting key and re-wraps DEKs for authorized readers.
 
-    Two independent gates protect a rewrap:
+    Three independent gates protect a rewrap:
 
     * ``trusted_node_keys`` authenticates the *caller*: the reader's public key
       must be a registered node key, and the request must carry a valid signature
       over the canonical rewrap payload. Without this, anyone could claim to be
       an authorized reader and have a DEK re-wrapped to their own key.
     * ``authorizer`` authorizes the *reader* against the on-chain ACL.
+    * ``owner_lookup`` binds the wrapped DEK to the file's on-chain owner (used
+      as the OAEP label), so a wrapped key can only be unwrapped for the file it
+      actually belongs to — closing the CID-splicing bypass where an attacker
+      re-registers someone else's ciphertext under an alternate CID.
 
-    By default both are required (fail-closed); ``allow_insecure=True`` skips the
-    requirement for local protocol tests only.
+    By default all three are required (fail-closed); ``allow_insecure=True``
+    skips the requirement for local protocol tests only.
     """
 
     def __init__(self, private_key_pem: str, authorizer=None,
-                 trusted_node_keys=None, allow_insecure: bool = False):
+                 trusted_node_keys=None, owner_lookup=None,
+                 allow_insecure: bool = False):
         self._private = RSA.import_key(private_key_pem)
         self._authorizer = authorizer
         self._trusted_node_keys = list(trusted_node_keys or [])
-        if not allow_insecure and (self._authorizer is None or not self._trusted_node_keys):
+        self._owner_lookup = owner_lookup
+        if not allow_insecure and (
+                self._authorizer is None or not self._trusted_node_keys
+                or self._owner_lookup is None):
             raise ValueError(
-                "KeyService requires both an authorizer and trusted node keys; "
-                "pass allow_insecure=True only for local protocol testing")
+                "KeyService requires an authorizer, trusted node keys, and an "
+                "owner lookup; pass allow_insecure=True only for local protocol "
+                "testing")
 
     @property
     def public_key_pem(self) -> str:
@@ -134,8 +156,9 @@ class KeyService:
         When trusted node keys are configured (the default), ``reader_public_pem``
         must be one of them and ``signature`` must verify over the canonical
         payload; otherwise the request is denied. The on-chain authorizer then
-        gates on ``cid``/``reader_address``. Anything too large to be a wrapped
-        key (i.e. file bytes) is rejected outright.
+        gates on ``cid``/``reader_address``, and the DEK is unwrapped under the
+        on-chain owner's address as the OAEP label. Anything too large to be a
+        wrapped key (i.e. file bytes) is rejected outright.
         """
         if len(wrapped_dek) > MAX_WRAPPED_DEK_LEN:
             raise ValueError("payload too large: not a wrapped key")
@@ -152,7 +175,19 @@ class KeyService:
                 raise AccessDenied("cid and reader_address required")
             if not self._authorizer(cid, reader_address):
                 raise AccessDenied("reader not authorized to download this file")
-        dek = PKCS1_OAEP.new(self._private).decrypt(wrapped_dek)
+        label = b""
+        if self._owner_lookup is not None:
+            if cid is None:
+                raise AccessDenied("cid required")
+            owner = self._owner_lookup(cid)
+            if not owner:
+                raise AccessDenied("unknown file owner")
+            label = owner.lower().encode("utf-8")
+        try:
+            dek = PKCS1_OAEP.new(self._private, label=label).decrypt(wrapped_dek)
+        except ValueError:
+            # Wrong owner label or a tampered/foreign wrapped key: fail closed.
+            raise AccessDenied("wrapped key does not match this file's owner")
         return PKCS1_OAEP.new(RSA.import_key(reader_public_pem)).encrypt(dek)
 
 
@@ -201,9 +236,11 @@ def create_app(service: KeyService):
 
 
 if __name__ == "__main__":
+    import json
     import os
 
     import uvicorn
+    from web3 import Web3
 
     trusted = os.getenv("KEY_SERVICE_TRUSTED_NODE_KEYS", "")
     if not trusted.strip():
@@ -213,10 +250,26 @@ if __name__ == "__main__":
             "without caller authentication.")
     node_keys = [k.replace("\\n", "\n").strip() for k in trusted.split(",") if k.strip()]
 
-    # Local stand-in: ephemeral KEK, no on-chain authorizer. Caller auth is still
-    # enforced via the trusted node keys above; a production deploy must instead
-    # load the KEK from the enclave's sealed storage and pass a real authorizer
-    # (ChainAuthorizer) rather than allow_insecure=True.
-    service = KeyService(private_pem(generate_keypair()),
-                         trusted_node_keys=node_keys, allow_insecure=True)
+    # The runnable service checks on-chain permissions, so it needs a contract.
+    contract_address = os.getenv("CONTRACT_ADDRESS")
+    if not contract_address:
+        raise SystemExit(
+            "Refusing to start: CONTRACT_ADDRESS is required so the key service "
+            "can check on-chain permissions.")
+    rpc = os.getenv("RPC_URL") or os.getenv("INFURA_URL") or "http://127.0.0.1:8545"
+    abi_path = os.getenv("KEY_SERVICE_ABI_PATH") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "app", "FileStorage.json")
+    with open(abi_path) as f:
+        abi = json.load(f)["abi"]
+    w3 = Web3(Web3.HTTPProvider(rpc))
+    contract = w3.eth.contract(address=contract_address, abi=abi)
+    authorizer = ChainAuthorizer(contract)
+
+    # The KEK must be persistent; production loads it from the enclave's sealed
+    # storage (KEY_SERVICE_PRIVATE_KEY). Falling back to an ephemeral key here
+    # only supports local protocol testing and would lose every DEK on restart.
+    private = os.getenv("KEY_SERVICE_PRIVATE_KEY") or private_pem(generate_keypair())
+    service = KeyService(private, authorizer=authorizer,
+                         trusted_node_keys=node_keys,
+                         owner_lookup=authorizer.owner)
     uvicorn.run(create_app(service), host="127.0.0.1", port=8085)

@@ -79,9 +79,15 @@ def _key_service_public_pem() -> str:
     return _ks_public_pem
 
 
-def wrap_dek(dek: bytes) -> bytes:
-    """RSA-OAEP-encrypt a DEK under the key service's public key."""
-    return PKCS1_OAEP.new(RSA.import_key(_key_service_public_pem())).encrypt(dek)
+def wrap_dek(dek: bytes, owner_address: str) -> bytes:
+    """RSA-OAEP-encrypt a DEK under the key service's public key.
+
+    ``owner_address`` is bound as the OAEP label, so the key service only unwraps
+    the DEK for the file's on-chain owner (looked up by cid). This ties each
+    wrapped key to its owner and closes the CID-splicing bypass.
+    """
+    label = owner_address.lower().encode("utf-8")
+    return PKCS1_OAEP.new(RSA.import_key(_key_service_public_pem()), label=label).encrypt(dek)
 
 
 def unwrap_dek(blob: bytes) -> bytes:

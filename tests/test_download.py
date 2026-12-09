@@ -87,6 +87,46 @@ def test_download_gateway_miss_is_502(client, patch_contract, auth_token, fake_g
     assert "error" in r.json()
 
 
+def test_download_spliced_cid_does_not_leak_plaintext(
+        client, patch_contract, auth_token, fake_gateway, node_keypair, monkeypatch):
+    """A DEK wrapped for the true owner must not decrypt under a CID owned by
+    someone else (CID splicing: attacker re-registers the owner's ciphertext)."""
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import keyservice as ks_mod
+
+    node_public, _node_private = node_keypair
+    dek = filecrypto.generate_dek()
+
+    # Wrapped for OWNER on upload (owner bound as the OAEP label).
+    ks_key = ks_mod.generate_keypair()
+    wrapped = ks_mod.wrap_dek_rsa(dek, ks_mod.public_pem(ks_key), label=OWNER)
+    sealed = filecrypto.seal_with_dek(b"TOP-SECRET", dek, wrapped)
+
+    # Attacker re-registered the same bytes under "splicedCid", which the chain
+    # now reports as owned by OTHER.
+    patch_contract(owners={"splicedCid": OTHER})
+    fake_gateway({"splicedCid": sealed})
+
+    svc = ks_mod.KeyService(
+        ks_mod.private_pem(ks_key),
+        owner_lookup=lambda cid: OTHER,  # chain says the spliced cid is OTHER's
+        allow_insecure=True,  # ACL already enforced by the route; we test owner binding
+    )
+
+    async def fake_rewrap(wrapped_dek, cid, reader_address):
+        return svc.rewrap(wrapped_dek, node_public, cid, reader_address)
+
+    monkeypatch.setattr(keyclient, "rewrap", fake_rewrap)
+
+    r = client.get("/download/splicedCid/s.txt", headers={"x-auth-token": auth_token(OTHER)})
+
+    assert r.status_code != 200
+    assert b"TOP-SECRET" not in r.content
+
+
 def test_download_dek_envelope_roundtrip(
         client, patch_contract, auth_token, fake_gateway,
         key_service_keypair, monkeypatch):
