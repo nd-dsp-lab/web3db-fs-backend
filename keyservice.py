@@ -235,7 +235,7 @@ def create_app(service: KeyService):
     return app
 
 
-if __name__ == "__main__":
+def main() -> None:
     import json
     import os
 
@@ -256,6 +256,18 @@ if __name__ == "__main__":
         raise SystemExit(
             "Refusing to start: CONTRACT_ADDRESS is required so the key service "
             "can check on-chain permissions.")
+
+    # The KEK must stay the same across restarts; production loads it from the
+    # enclave's sealed storage (KEY_SERVICE_PRIVATE_KEY). An ephemeral key would
+    # silently lose every wrapped DEK on restart, so fail closed here just like
+    # the trusted-node-keys and contract checks above.
+    private = os.getenv("KEY_SERVICE_PRIVATE_KEY")
+    if not private:
+        raise SystemExit(
+            "Refusing to start: KEY_SERVICE_PRIVATE_KEY is required so the key "
+            "service keeps a stable KEK across restarts (load it from the "
+            "enclave's sealed storage).")
+
     rpc = os.getenv("RPC_URL") or os.getenv("INFURA_URL") or "http://127.0.0.1:8545"
     abi_path = os.getenv("KEY_SERVICE_ABI_PATH") or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "app", "FileStorage.json")
@@ -265,11 +277,11 @@ if __name__ == "__main__":
     contract = w3.eth.contract(address=contract_address, abi=abi)
     authorizer = ChainAuthorizer(contract)
 
-    # The KEK must be persistent; production loads it from the enclave's sealed
-    # storage (KEY_SERVICE_PRIVATE_KEY). Falling back to an ephemeral key here
-    # only supports local protocol testing and would lose every DEK on restart.
-    private = os.getenv("KEY_SERVICE_PRIVATE_KEY") or private_pem(generate_keypair())
     service = KeyService(private, authorizer=authorizer,
                          trusted_node_keys=node_keys,
                          owner_lookup=authorizer.owner)
     uvicorn.run(create_app(service), host="127.0.0.1", port=8085)
+
+
+if __name__ == "__main__":
+    main()

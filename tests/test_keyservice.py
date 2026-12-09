@@ -176,3 +176,14 @@ def test_chain_authorizer_queries_canDownload():
 
 def test_chain_authorizer_queries_getFileOwner():
     assert keyservice.ChainAuthorizer(_FakeChain(True, owner="0x123")).owner("cid") == "0x123"
+
+
+def test_main_refuses_to_start_without_private_key(monkeypatch):
+    # With caller-auth and the contract configured, a missing KEK must fail
+    # closed rather than silently minting an ephemeral key on every restart.
+    monkeypatch.setenv("KEY_SERVICE_TRUSTED_NODE_KEYS", "node")
+    monkeypatch.setenv("CONTRACT_ADDRESS", "0x" + "0" * 40)
+    monkeypatch.delenv("KEY_SERVICE_PRIVATE_KEY", raising=False)
+    with pytest.raises(SystemExit) as e:
+        keyservice.main()
+    assert "KEY_SERVICE_PRIVATE_KEY" in str(e.value)
